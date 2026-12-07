@@ -1,0 +1,127 @@
+# --- Thermal expansion of Cu (NPT sweep) + CTE calculation ---
+units           metal
+atom_style      atomic
+boundary        p p p
+newton          on
+
+# ---------- System / Potential ----------
+variable nx     equal 10
+variable ny     equal 10
+variable nz     equal 10
+
+lattice         fcc des_lattice_con
+region          box block 0 ${nx} 0 ${ny} 0 ${nz} units lattice
+create_box      1 box
+create_atoms    1 box
+mass            1 des_mass
+
+# Your EAM (single-element)
+pair_style      eam/fs
+pair_coeff      * * des_pot_file des_met
+
+# ---------- MD controls ----------
+timestep        0.002
+neighbor        2.0 bin
+neigh_modify    delay 0 every 1 check yes
+thermo          1000
+thermo_style    custom step temp press pe etotal density lx ly lz vol
+
+# Equilibration/sampling durations
+variable t_equil_ps  equal 50.0
+variable t_sample_ps equal 50.0
+variable nequil      equal round(${t_equil_ps}/0.002)
+variable nsample     equal round(${t_sample_ps}/0.002)
+
+# Relax both atom positions and the box dimensions to reach 0 bar at 0 K
+fix 0 all box/relax iso 0.0 vmax 0.001
+thermo 10
+minimize 1.0e-10 1.0e-12 1000 10000
+unfix 0
+reset_timestep 0
+
+# Pressure (bar in 'metal' units)
+variable P equal 1.0
+
+# Temperatures (K)
+variable T index 15 25 35 45 55 65 75 85 105 135 145 155 185 215 235 265 285 315 385 515 585 715 785
+
+# Seed
+variable seed equal 123456
+
+# --- helpers for averaging ---
+variable vInst  equal vol
+variable lxInst equal lx
+variable lyInst equal ly
+variable lzInst equal lz
+
+# --- outputs ---
+shell rm -f thermal_expansion.dat cte_alpha.dat
+print "# T[K]   V[A^3]     Lx[A]     Ly[A]     Lz[A]     Lavg[A]   a_latt[A]" file thermal_expansion.dat
+print "# T_mid[K]    alpha_linear[1/K]" file cte_alpha.dat
+
+# --- flags for fix existence ---
+variable haveprev   equal 0
+variable npt_exists equal 0
+variable avg_exists equal 0
+
+# ---------- Temperature loop ----------
+label loopT
+variable Tcurr equal ${T}
+
+# init velocities only once
+if "${haveprev} == 0" then "velocity all create ${Tcurr} ${seed} mom yes rot yes dist gaussian"
+
+# (re)create NPT each plateau
+if "${npt_exists} == 1" then "unfix npt"
+fix npt all npt temp ${Tcurr} ${Tcurr} 0.1 iso ${P} ${P} 1.0
+variable npt_exists equal 1
+
+# equilibrate
+run ${nequil}
+
+# averaging window (guard unfix)
+if "${avg_exists} == 1" then "unfix avg"
+fix avg all ave/time 1 ${nsample} ${nsample} v_vInst v_lxInst v_lyInst v_lzInst ave one
+variable avg_exists equal 1
+run ${nsample}
+
+# collect averages
+variable Vavg  equal f_avg[1]
+variable Lxavg equal f_avg[2]
+variable Lyavg equal f_avg[3]
+variable Lzavg equal f_avg[4]
+variable Lavg  equal (v_Lxavg+v_Lyavg+v_Lzavg)/3.0
+variable alat  equal ${Lavg}/${nx}
+print "${Tcurr} ${Vavg} ${Lxavg} ${Lyavg} ${Lzavg} ${Lavg} ${alat}" append thermal_expansion.dat
+
+# ---- CTE block via labels (avoid early ${} expansion) ----
+if "${haveprev} == 1" then "jump SELF calc_cte"
+jump SELF skip_cte
+
+label calc_cte
+variable dV     equal ${Vavg}-${Vprev}
+variable dT     equal ${Tcurr}-${Tprev}
+variable Vm     equal 0.5*(${Vavg}+${Vprev})
+variable Tmid   equal 0.5*(${Tcurr}+${Tprev})
+variable alphaL equal (1.0/3.0)*(${dV}/(${Vm}*${dT}))
+print "${Tmid} ${alphaL}" append cte_alpha.dat
+label skip_cte
+# ----------------------------------------------------------
+
+# update 'prev' for next plateau
+if "${haveprev} == 0" then "variable haveprev equal 1"
+variable Tprev delete
+variable Vprev delete
+variable Tprev equal ${Tcurr}
+variable Vprev equal ${Vavg}
+
+# tear down averaging fix (guarded)
+if "${avg_exists} == 1" then "unfix avg"
+variable avg_exists equal 0
+
+# next temperature
+next T
+jump SELF loopT
+
+# ---------- end ----------
+if "${npt_exists} == 1" then "unfix npt"

@@ -1,0 +1,12 @@
+units metal
+box tilt large
+read_data supercell-001
+mass 1 ${des_mass}
+
+pair_style eam/fs
+pair_coeff * * ${des_pot} ${des_met} 
+
+dump phonopy all custom 1 force.1 id type x y z fx fy fz
+dump_modify phonopy format line "%d %d %15.8f %15.8f %15.8f %15.8f %15.8f %15.8f"
+
+run 0

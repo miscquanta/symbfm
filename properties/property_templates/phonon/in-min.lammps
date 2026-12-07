@@ -1,0 +1,15 @@
+units metal
+box tilt large
+read_data POSCAR.lmp
+mass 1 ${des_mass}
+labelmap atom 1 ${des_met}
+
+pair_style  eam/fs
+pair_coeff * * ${des_pot} ${des_met}
+fix 1 all box/relax iso 0.0 vmax 0.001
+min_style cg
+minimize 1.0e-8 1.0e-8 10000 10000
+unfix 1 
+
+change_box all triclinic
+write_data after_min.data
